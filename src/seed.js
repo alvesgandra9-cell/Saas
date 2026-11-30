@@ -183,21 +183,21 @@ Se você sente que precisa de um olhar mais individualizado, existe a Mentoria P
   }
 ];
 
-function seed() {
-  if (one('SELECT COUNT(*) c FROM modules').c > 0) return;
-  CONTENT.forEach((m, mi) => {
-    const r = run('INSERT INTO modules(letter,title,subtitle,position) VALUES(?,?,?,?)', m.letter, m.title, m.subtitle, mi);
-    m.lessons.forEach((l, li) => {
-      run(`INSERT INTO lessons(module_id,title,video_url,body,exercises,task,minutes,is_free,position)
+async function seed() {
+  if ((await one('SELECT COUNT(*) c FROM modules')).c > 0) return;
+  for (const [mi, m] of CONTENT.entries()) {
+    const r = await run('INSERT INTO modules(letter,title,subtitle,position) VALUES(?,?,?,?)', m.letter, m.title, m.subtitle, mi);
+    for (const [li, l] of m.lessons.entries()) {
+      await run(`INSERT INTO lessons(module_id,title,video_url,body,exercises,task,minutes,is_free,position)
            VALUES(?,?,?,?,?,?,?,?,?)`,
         Number(r.lastInsertRowid), l.title, l.video_url || '', l.body || '', JSON.stringify(l.exercises || []),
         l.task || '', l.minutes || 8, l.is_free || 0, li);
-    });
-  });
-  if (one('SELECT COUNT(*) c FROM products').c === 0) {
-    run(`INSERT INTO products(slug,name,description,price_text,grants) VALUES(?,?,?,?,?)`,
+    }
+  }
+  if ((await one('SELECT COUNT(*) c FROM products')).c === 0) {
+    await run(`INSERT INTO products(slug,name,description,price_text,grants) VALUES(?,?,?,?,?)`,
       'curso', 'Curso Método PLENA', 'Acesso completo às aulas P-L-E-N-A, exercícios guiados, diário do corpo e checklist.', '12x de R$ 29,70', 'curso');
-    run(`INSERT INTO products(slug,name,description,price_text,grants) VALUES(?,?,?,?,?)`,
+    await run(`INSERT INTO products(slug,name,description,price_text,grants) VALUES(?,?,?,?,?)`,
       'mentoria', 'Mentoria PLENA', '8 semanas de acompanhamento individual + todo o curso incluído.', 'Vagas limitadas', 'curso,mentoria');
   }
 }

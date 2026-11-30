@@ -21,36 +21,36 @@ const shell = (current, title, body) => V.layout({
 
 function safeEq(a, b) { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); }
 
-router.get('/login', (req, res) => res.send(V.layout({
+router.get('/login', async (req, res) => res.send(V.layout({
   title: 'Admin', bodyClass: 'admin', body: `<main id="conteudo" class="narrow"><div class="card login-box"><h1>Painel administrativo</h1>
   ${req.query.e ? '<div class="notice">Senha incorreta.</div>' : ''}
   ${!process.env.ADMIN_PASSWORD ? '<div class="notice">Defina ADMIN_PASSWORD no arquivo .env para proteger o painel.</div>' : ''}
   <form method="post" action="/admin/login"><div class="field"><label class="f" for="pw">Senha</label><input class="f" id="pw" type="password" name="password" autocomplete="current-password" required></div><button class="btn full">Entrar</button></form></div></main>`
 })));
-router.post('/login', (req, res) => {
+router.post('/login', async (req, res) => {
   const pw = process.env.ADMIN_PASSWORD;
   if (!pw || !safeEq(req.body.password || '', pw)) return res.redirect('/admin/login?e=1');
-  const t = A.createSession(null, true);
+  const t = await A.createSession(null, true);
   res.cookie('plena_admin', t, { httpOnly: true, sameSite: 'lax', secure: req.secure, maxAge: 1000 * 3600 * 24 * 30 });
   res.redirect('/admin');
 });
-router.use((req, res, next) => {
-  const s = A.readSession(req.cookies.plena_admin);
+router.use(async (req, res, next) => {
+  const s = await A.readSession(req.cookies.plena_admin);
   if (!s || !s.is_admin) return res.redirect('/admin/login');
   next();
 });
-router.get('/sair', (req, res) => { A.destroySession(req.cookies.plena_admin); res.clearCookie('plena_admin'); res.redirect('/admin/login'); });
+router.get('/sair', async (req, res) => { await A.destroySession(req.cookies.plena_admin); res.clearCookie('plena_admin'); res.redirect('/admin/login'); });
 
 /* ---------- Visão geral ---------- */
-router.get('/', (req, res) => {
-  const c = (sql, ...p) => one(sql, ...p).c;
-  const students = c(`SELECT COUNT(DISTINCT user_id) c FROM enrollments WHERE status='ativo'`);
-  const ment = c(`SELECT COUNT(DISTINCT user_id) c FROM enrollments WHERE status='ativo' AND access='mentoria'`);
-  const h7 = c(`SELECT COUNT(DISTINCT transaction_id) c FROM enrollments WHERE source='hotmart' AND created_at > datetime('now','-7 days')`);
-  const e7 = c(`SELECT COUNT(DISTINCT transaction_id) c FROM enrollments WHERE source='eduzz' AND created_at > datetime('now','-7 days')`);
-  const active7 = c(`SELECT COUNT(DISTINCT user_id) c FROM progress WHERE done_at > datetime('now','-7 days')`);
-  const ev = all('SELECT * FROM webhook_events ORDER BY id DESC LIMIT 8');
-  const quiet = all(`SELECT u.*, MAX(p.done_at) last FROM users u JOIN enrollments e ON e.user_id=u.id AND e.status='ativo'
+router.get('/', async (req, res) => {
+  const c = async (sql, ...p) => (await one(sql, ...p)).c;
+  const students = await c(`SELECT COUNT(DISTINCT user_id) c FROM enrollments WHERE status='ativo'`);
+  const ment = await c(`SELECT COUNT(DISTINCT user_id) c FROM enrollments WHERE status='ativo' AND access='mentoria'`);
+  const h7 = await c(`SELECT COUNT(DISTINCT transaction_id) c FROM enrollments WHERE source='hotmart' AND created_at > datetime('now','-7 days')`);
+  const e7 = await c(`SELECT COUNT(DISTINCT transaction_id) c FROM enrollments WHERE source='eduzz' AND created_at > datetime('now','-7 days')`);
+  const active7 = await c(`SELECT COUNT(DISTINCT user_id) c FROM progress WHERE done_at > datetime('now','-7 days')`);
+  const ev = await all('SELECT * FROM webhook_events ORDER BY id DESC LIMIT 8');
+  const quiet = await all(`SELECT u.*, MAX(p.done_at) last FROM users u JOIN enrollments e ON e.user_id=u.id AND e.status='ativo'
     LEFT JOIN progress p ON p.user_id=u.id GROUP BY u.id HAVING last IS NULL OR last < datetime('now','-10 days') ORDER BY u.created_at DESC LIMIT 8`);
   res.send(shell('/admin', 'Visão geral', `
   <h1>Visão geral</h1>
@@ -74,13 +74,13 @@ function eventsTable(ev) {
 }
 
 /* ---------- Alunos ---------- */
-router.get('/alunos', (req, res) => {
+router.get('/alunos', async (req, res) => {
   const q = String(req.query.q || '').trim();
-  const rows = all(`SELECT u.*, GROUP_CONCAT(DISTINCT CASE WHEN e.status='ativo' THEN e.access END) acc, GROUP_CONCAT(DISTINCT e.source) src,
+  const rows = await all(`SELECT u.*, GROUP_CONCAT(DISTINCT CASE WHEN e.status='ativo' THEN e.access END) acc, GROUP_CONCAT(DISTINCT e.source) src,
     (SELECT COUNT(*) FROM progress p WHERE p.user_id=u.id) done
     FROM users u LEFT JOIN enrollments e ON e.user_id=u.id
     WHERE (? = '' OR u.email LIKE ? OR u.name LIKE ?) GROUP BY u.id ORDER BY u.id DESC LIMIT 300`, q, `%${q}%`, `%${q}%`);
-  const total = one('SELECT COUNT(*) c FROM lessons').c;
+  const total = (await one('SELECT COUNT(*) c FROM lessons')).c;
   res.send(shell('/admin/alunos', 'Alunos', `
   <h1>Alunas e alunos</h1>
   <form method="get" style="display:flex;gap:10px;max-width:600px;margin-bottom:18px"><input class="f" name="q" value="${esc(q)}" placeholder="Buscar por nome ou e-mail"><button class="btn">Buscar</button></form>
@@ -98,20 +98,20 @@ router.get('/alunos', (req, res) => {
   <td>${u.done}/${total}</td><td>${esc((u.last_login || '').slice(0, 16))}</td><td><a href="/admin/alunos/${u.id}">abrir</a></td></tr>`).join('')}</table>`));
 });
 router.post('/alunos/novo', async (req, res) => {
-  const user = A.upsertUser({ email: req.body.email, name: req.body.name, phone: req.body.phone });
-  A.grant(user.id, String(req.body.access || 'curso').split(','), 'manual', null);
-  const link = A.createLoginLink(user.id, 30);
+  const user = await A.upsertUser({ email: req.body.email, name: req.body.name, phone: req.body.phone });
+  await A.grant(user.id, String(req.body.access || 'curso').split(','), 'manual', null);
+  const link = await A.createLoginLink(user.id, 30);
   if (req.body.send) { try { await A.sendAccessEmail(user, link, true); } catch (e) { console.error(e.message); } }
   res.redirect('/admin/alunos/' + user.id + '?link=1');
 });
-router.get('/alunos/:id', (req, res) => {
-  const u = one('SELECT * FROM users WHERE id=?', Number(req.params.id));
+router.get('/alunos/:id', async (req, res) => {
+  const u = await one('SELECT * FROM users WHERE id=?', Number(req.params.id));
   if (!u) return res.redirect('/admin/alunos');
-  const enr = all('SELECT * FROM enrollments WHERE user_id=? ORDER BY id DESC', u.id);
-  const ck = all('SELECT * FROM checkins WHERE user_id=? ORDER BY id DESC LIMIT 10', u.id);
-  const done = one('SELECT COUNT(*) c FROM progress WHERE user_id=?', u.id).c;
-  const total = one('SELECT COUNT(*) c FROM lessons').c;
-  const link = req.query.link ? A.createLoginLink(u.id, 30) : '';
+  const enr = await all('SELECT * FROM enrollments WHERE user_id=? ORDER BY id DESC', u.id);
+  const ck = await all('SELECT * FROM checkins WHERE user_id=? ORDER BY id DESC LIMIT 10', u.id);
+  const done = (await one('SELECT COUNT(*) c FROM progress WHERE user_id=?', u.id)).c;
+  const total = (await one('SELECT COUNT(*) c FROM lessons')).c;
+  const link = req.query.link ? await A.createLoginLink(u.id, 30) : '';
   const phone = String(u.phone || '').replace(/\D/g, '');
   const waTo = phone ? `https://wa.me/${phone.length <= 11 ? '55' + phone : phone}?text=${encodeURIComponent(`Olá${u.name ? ', ' + u.name.split(' ')[0] : ''}! Aqui está seu link para entrar no ${V.brand()}: ${link}`)}` : '';
   res.send(shell('/admin/alunos', u.email, `
@@ -140,22 +140,22 @@ router.get('/alunos/:id', (req, res) => {
     <div><button class="btn">Salvar</button></div></form>`));
 });
 router.post('/alunos/:id/email', async (req, res) => {
-  const u = one('SELECT * FROM users WHERE id=?', Number(req.params.id));
-  const sent = await A.sendAccessEmail(u, A.createLoginLink(u.id, 30)).catch(() => false);
+  const u = await one('SELECT * FROM users WHERE id=?', Number(req.params.id));
+  const sent = await A.sendAccessEmail(u, await A.createLoginLink(u.id, 30)).catch(() => false);
   res.send(shell('/admin/alunos', 'E-mail', `<div class="${sent ? 'ok-msg' : 'notice'}">${sent ? 'E-mail enviado.' : 'E-mail não configurado (veja SMTP no .env). O link foi mostrado no terminal do servidor.'}</div><p><a href="/admin/alunos/${u.id}">voltar</a></p>`));
 });
-router.post('/alunos/:id/acesso', (req, res) => { A.grant(Number(req.params.id), [req.body.access === 'mentoria' ? 'mentoria' : 'curso'], 'manual', null); res.redirect('/admin/alunos/' + req.params.id); });
-router.post('/alunos/:id/dados', (req, res) => { run('UPDATE users SET name=?, phone=? WHERE id=?', req.body.name || '', req.body.phone || '', Number(req.params.id)); res.redirect('/admin/alunos/' + req.params.id); });
-router.post('/matricula/:id', (req, res) => {
-  const e = one('SELECT * FROM enrollments WHERE id=?', Number(req.params.id));
-  run(`UPDATE enrollments SET status=?, updated_at=datetime('now') WHERE id=?`, req.body.status === 'ativo' ? 'ativo' : 'cancelado', e.id);
+router.post('/alunos/:id/acesso', async (req, res) => { await A.grant(Number(req.params.id), [req.body.access === 'mentoria' ? 'mentoria' : 'curso'], 'manual', null); res.redirect('/admin/alunos/' + req.params.id); });
+router.post('/alunos/:id/dados', async (req, res) => { await run('UPDATE users SET name=?, phone=? WHERE id=?', req.body.name || '', req.body.phone || '', Number(req.params.id)); res.redirect('/admin/alunos/' + req.params.id); });
+router.post('/matricula/:id', async (req, res) => {
+  const e = await one('SELECT * FROM enrollments WHERE id=?', Number(req.params.id));
+  await run(`UPDATE enrollments SET status=?, updated_at=datetime('now') WHERE id=?`, req.body.status === 'ativo' ? 'ativo' : 'cancelado', e.id);
   res.redirect('/admin/alunos/' + e.user_id);
 });
 
 /* ---------- Conteúdo ---------- */
-router.get('/conteudo', (req, res) => {
-  const mods = all('SELECT * FROM modules ORDER BY position, id');
-  const lessons = all('SELECT id,module_id,title,video_url,is_free,minutes FROM lessons ORDER BY position, id');
+router.get('/conteudo', async (req, res) => {
+  const mods = await all('SELECT * FROM modules ORDER BY position, id');
+  const lessons = await all('SELECT id,module_id,title,video_url,is_free,minutes FROM lessons ORDER BY position, id');
   res.send(shell('/admin/conteudo', 'Conteúdo', `
   <h1>Conteúdo do curso</h1>
   ${mods.map(m => `<div class="card" style="margin-bottom:18px">
@@ -172,9 +172,9 @@ router.get('/conteudo', (req, res) => {
   </div>`).join('')}
   <form method="post" action="/admin/modulo/novo" class="card" style="display:flex;gap:10px;align-items:end"><div style="flex:1"><label class="f">Novo módulo</label><input class="f" name="title" required placeholder="Ex.: Bônus — Joelhos"></div><button class="btn">Criar módulo</button></form>`));
 });
-router.post('/modulo/novo', (req, res) => { const p = one('SELECT COALESCE(MAX(position),0)+1 n FROM modules').n; run('INSERT INTO modules(letter,title,subtitle,position) VALUES(?,?,?,?)', '•', req.body.title, '', p); res.redirect('/admin/conteudo'); });
-router.post('/modulo/:id', (req, res) => {
-  run('UPDATE modules SET letter=?, title=?, subtitle=?, position=?, access=? WHERE id=?', req.body.letter || '', req.body.title, req.body.subtitle || '', Number(req.body.position) || 0, req.body.access === 'mentoria' ? 'mentoria' : 'curso', Number(req.params.id));
+router.post('/modulo/novo', async (req, res) => { const p = await one('SELECT COALESCE(MAX(position),0)+1 n FROM modules').n; await run('INSERT INTO modules(letter,title,subtitle,position) VALUES(?,?,?,?)', '•', req.body.title, '', p); res.redirect('/admin/conteudo'); });
+router.post('/modulo/:id', async (req, res) => {
+  await run('UPDATE modules SET letter=?, title=?, subtitle=?, position=?, access=? WHERE id=?', req.body.letter || '', req.body.title, req.body.subtitle || '', Number(req.body.position) || 0, req.body.access === 'mentoria' ? 'mentoria' : 'curso', Number(req.params.id));
   res.redirect('/admin/conteudo');
 });
 
@@ -203,22 +203,22 @@ function parseLesson(b) {
   });
   return [b.title, Number(b.module_id), b.video_url || '', b.body || '', JSON.stringify(exercises), b.task || '', Number(b.minutes) || 8, b.is_free ? 1 : 0, Number(b.position) || 0];
 }
-router.get('/aula/nova', (req, res) => res.send(shell('/admin/conteudo', 'Nova aula', `<p><a href="/admin/conteudo">← voltar</a></p><h1>Nova aula</h1>${lessonForm({ title: '', module_id: Number(req.query.modulo), exercises: '[]', position: 99 }, all('SELECT * FROM modules ORDER BY position'))}`)));
-router.post('/aula/nova', (req, res) => { run('INSERT INTO lessons(title,module_id,video_url,body,exercises,task,minutes,is_free,position) VALUES(?,?,?,?,?,?,?,?,?)', ...parseLesson(req.body)); res.redirect('/admin/conteudo'); });
-router.get('/aula/:id', (req, res) => {
-  const l = one('SELECT * FROM lessons WHERE id=?', Number(req.params.id));
+router.get('/aula/nova', async (req, res) => res.send(shell('/admin/conteudo', 'Nova aula', `<p><a href="/admin/conteudo">← voltar</a></p><h1>Nova aula</h1>${lessonForm({ title: '', module_id: Number(req.query.modulo), exercises: '[]', position: 99 }, await all('SELECT * FROM modules ORDER BY position'))}`)));
+router.post('/aula/nova', async (req, res) => { await run('INSERT INTO lessons(title,module_id,video_url,body,exercises,task,minutes,is_free,position) VALUES(?,?,?,?,?,?,?,?,?)', ...parseLesson(req.body)); res.redirect('/admin/conteudo'); });
+router.get('/aula/:id', async (req, res) => {
+  const l = await one('SELECT * FROM lessons WHERE id=?', Number(req.params.id));
   if (!l) return res.redirect('/admin/conteudo');
-  res.send(shell('/admin/conteudo', l.title, `<p><a href="/admin/conteudo">← voltar</a></p><h1>Editar aula</h1>${req.query.ok ? '<div class="ok-msg">Salvo!</div>' : ''}${lessonForm(l, all('SELECT * FROM modules ORDER BY position'))}`));
+  res.send(shell('/admin/conteudo', l.title, `<p><a href="/admin/conteudo">← voltar</a></p><h1>Editar aula</h1>${req.query.ok ? '<div class="ok-msg">Salvo!</div>' : ''}${lessonForm(l, await all('SELECT * FROM modules ORDER BY position'))}`));
 });
-router.post('/aula/:id', (req, res) => {
-  run('UPDATE lessons SET title=?, module_id=?, video_url=?, body=?, exercises=?, task=?, minutes=?, is_free=?, position=? WHERE id=?', ...parseLesson(req.body), Number(req.params.id));
+router.post('/aula/:id', async (req, res) => {
+  await run('UPDATE lessons SET title=?, module_id=?, video_url=?, body=?, exercises=?, task=?, minutes=?, is_free=?, position=? WHERE id=?', ...parseLesson(req.body), Number(req.params.id));
   res.redirect('/admin/aula/' + req.params.id + '?ok=1');
 });
-router.post('/aula/:id/apagar', (req, res) => { run('DELETE FROM lessons WHERE id=?', Number(req.params.id)); res.redirect('/admin/conteudo'); });
+router.post('/aula/:id/apagar', async (req, res) => { await run('DELETE FROM lessons WHERE id=?', Number(req.params.id)); res.redirect('/admin/conteudo'); });
 
 /* ---------- Produtos / integrações ---------- */
-router.get('/produtos', (req, res) => {
-  const ps = all('SELECT * FROM products ORDER BY id');
+router.get('/produtos', async (req, res) => {
+  const ps = await all('SELECT * FROM products ORDER BY id');
   const base = A.BASE_URL();
   const warn = (v) => v ? '<span class="tag-ok">configurado ✓</span>' : '<span class="tag-bad">não configurado</span>';
   res.send(shell('/admin/produtos', 'Hotmart e Eduzz', `
@@ -252,23 +252,23 @@ router.get('/produtos', (req, res) => {
       <div class="field"><label class="f">Link do checkout Eduzz</label><input class="f" name="eduzz_checkout" value="${esc(p.eduzz_checkout)}" placeholder="https://chk.eduzz.com/..."></div>
     </div><button class="btn">Salvar produto</button></form>`).join('')}`));
 });
-router.post('/produtos/:id', (req, res) => {
+router.post('/produtos/:id', async (req, res) => {
   const b = req.body, clean = (s) => String(s || '').replace(/\s/g, '');
-  run('UPDATE products SET name=?, price_text=?, description=?, hotmart_ids=?, eduzz_ids=?, hotmart_checkout=?, eduzz_checkout=? WHERE id=?',
+  await run('UPDATE products SET name=?, price_text=?, description=?, hotmart_ids=?, eduzz_ids=?, hotmart_checkout=?, eduzz_checkout=? WHERE id=?',
     b.name, b.price_text || '', b.description || '', clean(b.hotmart_ids), clean(b.eduzz_ids), (b.hotmart_checkout || '').trim(), (b.eduzz_checkout || '').trim(), Number(req.params.id));
   res.redirect('/admin/produtos?ok=1');
 });
 
-router.get('/webhooks', (req, res) => res.send(shell('/admin/webhooks', 'Histórico', `<h1>Histórico de vendas (webhooks)</h1>${eventsTable(all('SELECT * FROM webhook_events ORDER BY id DESC LIMIT 200'))}`)));
+router.get('/webhooks', async (req, res) => res.send(shell('/admin/webhooks', 'Histórico', `<h1>Histórico de vendas (webhooks)</h1>${eventsTable(await all('SELECT * FROM webhook_events ORDER BY id DESC LIMIT 200'))}`)));
 
 /* ---------- Ajustes ---------- */
-router.get('/ajustes', (req, res) => res.send(shell('/admin/ajustes', 'Ajustes', `
+router.get('/ajustes', async (req, res) => res.send(shell('/admin/ajustes', 'Ajustes', `
   <h1>Ajustes</h1>${req.query.ok ? '<div class="ok-msg">Salvo!</div>' : ''}
   <form method="post" class="card" style="max-width:720px">
     <div class="field"><label class="f">Nome da marca</label><input class="f" name="brand_name" value="${esc(getSetting('brand_name', 'Método PLENA'))}"></div>
     <div class="field"><label class="f">Nome da fisioterapeuta (aparece na página de vendas)</label><input class="f" name="mentor_name" value="${esc(getSetting('mentor_name', ''))}" placeholder="Dra. Nome Sobrenome — Fisioterapeuta, CREFITO 0000"></div>
     <div class="field"><label class="f">WhatsApp de atendimento (com DDD e país)</label><input class="f" name="whatsapp" value="${esc(getSetting('whatsapp', ''))}" placeholder="5511999998888"></div>
     <button class="btn">Salvar</button></form>`)));
-router.post('/ajustes', (req, res) => { ['brand_name', 'mentor_name', 'whatsapp'].forEach(k => setSetting(k, String(req.body[k] || '').trim())); res.redirect('/admin/ajustes?ok=1'); });
+router.post('/ajustes', async (req, res) => { for (const k of ['brand_name', 'mentor_name', 'whatsapp']) await setSetting(k, String(req.body[k] || '').trim()); res.redirect('/admin/ajustes?ok=1'); });
 
 module.exports = router;

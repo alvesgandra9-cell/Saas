@@ -14,9 +14,9 @@ function parseBody(req) {
   return { raw, data: Object.fromEntries(new URLSearchParams(raw)) }; // formato antigo (form)
 }
 
-function logEvent({ source, key, event, email, productId, result, raw }) {
+async function logEvent({ source, key, event, email, productId, result, raw }) {
   try {
-    run(`INSERT INTO webhook_events(source,event_key,event_name,email,product_id,result,payload) VALUES(?,?,?,?,?,?,?)`,
+    await run(`INSERT INTO webhook_events(source,event_key,event_name,email,product_id,result,payload) VALUES(?,?,?,?,?,?,?)`,
       source, key, event, email, String(productId || ''), result, raw.slice(0, 20000));
     return true;
   } catch (e) {
@@ -26,9 +26,9 @@ function logEvent({ source, key, event, email, productId, result, raw }) {
 }
 
 // Descobre quais acessos um produto da plataforma libera.
-function accessForProduct(source, productIds) {
+async function accessForProduct(source, productIds) {
   const col = source === 'hotmart' ? 'hotmart_ids' : 'eduzz_ids';
-  const products = all('SELECT * FROM products');
+  const products = await all('SELECT * FROM products');
   const anyMapped = products.some(p => String(p[col] || '').trim());
   const ids = productIds.map(String).filter(Boolean);
   const grants = new Set();
@@ -42,20 +42,20 @@ function accessForProduct(source, productIds) {
 }
 
 async function approve(source, { email, name, phone, productIds, transaction }) {
-  const access = accessForProduct(source, productIds);
+  const access = await accessForProduct(source, productIds);
   if (!access.length) return `produto ${productIds.join(',')} não está ligado a nenhum acesso (configure em Produtos)`;
-  const user = A.upsertUser({ email, name, phone });
-  const isNew = !one("SELECT 1 FROM enrollments WHERE user_id=? AND status='ativo'", user.id);
-  A.grant(user.id, access, source, transaction);
-  const link = A.createLoginLink(user.id);
+  const user = await A.upsertUser({ email, name, phone });
+  const isNew = !await one("SELECT 1 FROM enrollments WHERE user_id=? AND status='ativo'", user.id);
+  await A.grant(user.id, access, source, transaction);
+  const link = await A.createLoginLink(user.id);
   try { await A.sendAccessEmail(user, link, isNew); } catch (e) { console.error('Falha ao enviar e-mail:', e.message); }
   return `acesso liberado: ${access.join(' + ')}`;
 }
 
-function cancel(source, { email, transaction }) {
-  const user = one('SELECT * FROM users WHERE email=?', A.normEmail(email));
+async function cancel(source, { email, transaction }) {
+  const user = await one('SELECT * FROM users WHERE email=?', A.normEmail(email));
   if (!user) return 'aluno não encontrado';
-  A.revoke(user.id, source, transaction);
+  await A.revoke(user.id, source, transaction);
   return 'acesso removido';
 }
 
@@ -69,7 +69,7 @@ router.post('/hotmart', async (req, res) => {
   const expected = process.env.HOTMART_HOTTOK;
   const got = req.get('X-HOTMART-HOTTOK') || data.hottok;
   if (expected && got !== expected) {
-    logEvent({ source: 'hotmart', key: null, event: data.event || data.status, email: '', result: 'RECUSADO: hottok inválido', raw });
+    await logEvent({ source: 'hotmart', key: null, event: data.event || data.status, email: '', result: 'RECUSADO: hottok inválido', raw });
     return res.status(401).json({ ok: false, error: 'hottok inválido' });
   }
 
@@ -91,10 +91,10 @@ router.post('/hotmart', async (req, res) => {
   try {
     if (!email) result = 'ignorado (sem e-mail)';
     else if (HOTMART_OK.includes(event)) result = await approve('hotmart', { email, name, phone, productIds, transaction });
-    else if (HOTMART_CANCEL.includes(event)) result = cancel('hotmart', { email, transaction });
+    else if (HOTMART_CANCEL.includes(event)) result = await cancel('hotmart', { email, transaction });
   } catch (e) { result = 'ERRO: ' + e.message; }
 
-  if (!logEvent({ source: 'hotmart', key, event, email, productId: productIds.filter(Boolean).join(','), result, raw })) {
+  if (!await logEvent({ source: 'hotmart', key, event, email, productId: productIds.filter(Boolean).join(','), result, raw })) {
     return res.json({ ok: true, duplicate: true });
   }
   if (!expected) console.warn('[aviso] HOTMART_HOTTOK não configurado: qualquer pessoa pode chamar este webhook.');
@@ -123,7 +123,7 @@ function eduzzSignatureOk(req, raw, data) {
 router.post('/eduzz', async (req, res) => {
   const { raw, data } = parseBody(req);
   if (!eduzzSignatureOk(req, raw, data)) {
-    logEvent({ source: 'eduzz', key: null, event: data.event || data.trans_status, email: '', result: 'RECUSADO: assinatura inválida', raw });
+    await logEvent({ source: 'eduzz', key: null, event: data.event || data.trans_status, email: '', result: 'RECUSADO: assinatura inválida', raw });
     return res.status(401).json({ ok: false, error: 'assinatura inválida' });
   }
 
@@ -149,10 +149,10 @@ router.post('/eduzz', async (req, res) => {
   try {
     if (!email) result = 'ignorado (sem e-mail)';
     else if (kind === 'ok') result = await approve('eduzz', { email, name, phone, productIds, transaction });
-    else if (kind === 'cancel') result = cancel('eduzz', { email, transaction });
+    else if (kind === 'cancel') result = await cancel('eduzz', { email, transaction });
   } catch (e) { result = 'ERRO: ' + e.message; }
 
-  if (!logEvent({ source: 'eduzz', key, event, email, productId: (productIds || []).filter(Boolean).join(','), result, raw })) {
+  if (!await logEvent({ source: 'eduzz', key, event, email, productId: (productIds || []).filter(Boolean).join(','), result, raw })) {
     return res.json({ ok: true, duplicate: true });
   }
   res.json({ ok: true, result });

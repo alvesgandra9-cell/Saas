@@ -7,11 +7,11 @@ const { esc, paras } = V;
 
 const router = express.Router();
 
-function requireUser(req, res, next) {
+async function requireUser(req, res, next) {
   if (!req.session || !req.session.user_id) return res.redirect('/entrar');
-  req.user = one('SELECT * FROM users WHERE id=?', req.session.user_id);
+  req.user = await one('SELECT * FROM users WHERE id=?', req.session.user_id);
   if (!req.user) return res.redirect('/entrar');
-  req.access = A.accessOf(req.user.id);
+  req.access = await A.accessOf(req.user.id);
   if (!req.access.size) {
     return res.send(V.appLayout({ title: 'Acesso', user: req.user, current: '', access: req.access, body: `
       <div class="narrow card"><h1>Seu acesso não está ativo</h1>
@@ -27,26 +27,26 @@ router.use(requireUser);
 const page = (req, current, title, body) => V.appLayout({ title, user: req.user, current, body, access: req.access });
 const firstName = (u) => (u.name || '').split(' ')[0] || '';
 
-function courseData(userId, access) {
-  const modules = all('SELECT * FROM modules ORDER BY position, id').filter(m => access.has(m.access || 'curso'));
-  const lessons = all('SELECT id, module_id, title, minutes, position FROM lessons ORDER BY position, id');
-  const done = new Set(all('SELECT lesson_id FROM progress WHERE user_id=?', userId).map(r => r.lesson_id));
+async function courseData(userId, access) {
+  const modules = (await all('SELECT * FROM modules ORDER BY position, id')).filter(m => access.has(m.access || 'curso'));
+  const lessons = await all('SELECT id, module_id, title, minutes, position FROM lessons ORDER BY position, id');
+  const done = new Set((await all('SELECT lesson_id FROM progress WHERE user_id=?', userId)).map(r => r.lesson_id));
   const ordered = [];
   modules.forEach(m => { m.lessons = lessons.filter(l => l.module_id === m.id); m.done = m.lessons.filter(l => done.has(l.id)).length; ordered.push(...m.lessons); });
   return { modules, ordered, done };
 }
 
 /* ---------- Início ---------- */
-router.get('/', (req, res) => {
-  const { modules, ordered, done } = courseData(req.user.id, req.access);
+router.get('/', async (req, res) => {
+  const { modules, ordered, done } = await courseData(req.user.id, req.access);
   const total = ordered.length, nDone = ordered.filter(l => done.has(l.id)).length;
   const pct = total ? Math.round(nDone / total * 100) : 0;
   const next = ordered.find(l => !done.has(l.id));
-  const last = one('SELECT * FROM checkins WHERE user_id=? ORDER BY id DESC LIMIT 1', req.user.id);
+  const last = await one('SELECT * FROM checkins WHERE user_id=? ORDER BY id DESC LIMIT 1', req.user.id);
   const today = last && last.created_at.slice(0, 10) === new Date().toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' });
   const hour = Number(new Date().toLocaleString('en-US', { hour: 'numeric', hour12: false, timeZone: 'America/Sao_Paulo' }));
   const greet = hour < 12 ? 'Bom dia' : hour < 18 ? 'Boa tarde' : 'Boa noite';
-  const fav = one('SELECT COUNT(*) c FROM favorites WHERE user_id=?', req.user.id).c;
+  const fav = (await one('SELECT COUNT(*) c FROM favorites WHERE user_id=?', req.user.id)).c;
 
   res.send(page(req, '/app', 'Início', `
   <div class="hello"><h1 style="margin:0">${greet}${firstName(req.user) ? ', ' + esc(firstName(req.user)) : ''}!</h1></div>
@@ -82,8 +82,8 @@ router.get('/', (req, res) => {
 });
 
 /* ---------- Lista de aulas (checklist) ---------- */
-router.get('/aulas', (req, res) => {
-  const { modules, done } = courseData(req.user.id, req.access);
+router.get('/aulas', async (req, res) => {
+  const { modules, done } = await courseData(req.user.id, req.access);
   res.send(page(req, '/app/aulas', 'Aulas', `
   <h1>Minhas aulas</h1>
   <p class="muted">Toque em uma aula para assistir. O círculo verde ✓ mostra o que você já fez.</p>
@@ -101,16 +101,16 @@ router.get('/aulas', (req, res) => {
 });
 
 /* ---------- Aula ---------- */
-router.get('/aula/:id', (req, res) => {
-  const l = one('SELECT * FROM lessons WHERE id=?', Number(req.params.id));
+router.get('/aula/:id', async (req, res) => {
+  const l = await one('SELECT * FROM lessons WHERE id=?', Number(req.params.id));
   if (!l) return res.redirect('/app/aulas');
-  const m = one('SELECT * FROM modules WHERE id=?', l.module_id);
+  const m = await one('SELECT * FROM modules WHERE id=?', l.module_id);
   if (!req.access.has(m.access || 'curso')) return res.redirect('/app');
-  const { ordered, done } = courseData(req.user.id, req.access);
+  const { ordered, done } = await courseData(req.user.id, req.access);
   const idx = ordered.findIndex(x => x.id === l.id);
   const prev = ordered[idx - 1], next = ordered[idx + 1];
   const isDone = done.has(l.id);
-  const isFav = !!one('SELECT 1 FROM favorites WHERE user_id=? AND lesson_id=?', req.user.id, l.id);
+  const isFav = !!await one('SELECT 1 FROM favorites WHERE user_id=? AND lesson_id=?', req.user.id, l.id);
   let exercises = []; try { exercises = JSON.parse(l.exercises || '[]'); } catch { }
 
   res.send(page(req, '/app/aulas', l.title, `
@@ -149,19 +149,19 @@ router.get('/aula/:id', (req, res) => {
   </div>`));
 });
 
-router.post('/aula/:id/feita', express.urlencoded({ extended: false }), (req, res) => {
+router.post('/aula/:id/feita', express.urlencoded({ extended: false }), async (req, res) => {
   const id = Number(req.params.id);
-  if (req.body.undo) { run('DELETE FROM progress WHERE user_id=? AND lesson_id=?', req.user.id, id); return res.redirect('/app/aula/' + id); }
-  run('INSERT OR IGNORE INTO progress(user_id,lesson_id) VALUES(?,?)', req.user.id, id);
-  const { ordered } = courseData(req.user.id, req.access);
+  if (req.body.undo) { await run('DELETE FROM progress WHERE user_id=? AND lesson_id=?', req.user.id, id); return res.redirect('/app/aula/' + id); }
+  await run('INSERT OR IGNORE INTO progress(user_id,lesson_id) VALUES(?,?)', req.user.id, id);
+  const { ordered } = await courseData(req.user.id, req.access);
   const idx = ordered.findIndex(x => x.id === id);
   const next = ordered[idx + 1];
   res.redirect(next ? '/app/aula/' + next.id : '/app');
 });
-router.post('/aula/:id/favorito', (req, res) => {
+router.post('/aula/:id/favorito', async (req, res) => {
   const id = Number(req.params.id);
-  if (one('SELECT 1 FROM favorites WHERE user_id=? AND lesson_id=?', req.user.id, id)) run('DELETE FROM favorites WHERE user_id=? AND lesson_id=?', req.user.id, id);
-  else run('INSERT INTO favorites(user_id,lesson_id) VALUES(?,?)', req.user.id, id);
+  if (await one('SELECT 1 FROM favorites WHERE user_id=? AND lesson_id=?', req.user.id, id)) await run('DELETE FROM favorites WHERE user_id=? AND lesson_id=?', req.user.id, id);
+  else await run('INSERT INTO favorites(user_id,lesson_id) VALUES(?,?)', req.user.id, id);
   res.redirect('/app/aula/' + id);
 });
 
@@ -170,8 +170,8 @@ const FACES = ['😀', '🙂', '🙂', '😐', '😐', '😕', '😕', '😣', '
 const choice = (name, labels, icons) => `<div class="choice">${labels.map((lb, i) => `
   <input type="radio" id="${name}${i + 1}" name="${name}" value="${i + 1}" ${i === 2 ? 'checked' : ''}><label for="${name}${i + 1}"><span aria-hidden="true">${icons[i]}</span>${lb}</label>`).join('')}</div>`;
 
-router.get('/diario', (req, res) => {
-  const items = all('SELECT * FROM checkins WHERE user_id=? ORDER BY id DESC LIMIT 30', req.user.id);
+router.get('/diario', async (req, res) => {
+  const items = await all('SELECT * FROM checkins WHERE user_id=? ORDER BY id DESC LIMIT 30', req.user.id);
   const last14 = items.slice(0, 14).reverse();
   res.send(page(req, '/app/diario', 'Diário', `
   <div class="narrow" style="padding:0">
@@ -201,16 +201,16 @@ router.get('/diario', (req, res) => {
   ${items.some(c => c.pain >= 7) ? `<div class="notice" style="margin-top:20px">Você registrou dor forte recentemente. Se a dor continuar, procure seu médico ou fisioterapeuta${req.access.has('mentoria') ? ' e conte na sua mentoria' : ''}.</div>` : ''}
   </div>`));
 });
-router.post('/diario', express.urlencoded({ extended: false }), (req, res) => {
+router.post('/diario', express.urlencoded({ extended: false }), async (req, res) => {
   const n = (v, min, max) => Math.min(max, Math.max(min, Number(v) || 0));
-  run('INSERT INTO checkins(user_id,pain,energy,balance,sleep,note) VALUES(?,?,?,?,?,?)', req.user.id,
+  await run('INSERT INTO checkins(user_id,pain,energy,balance,sleep,note) VALUES(?,?,?,?,?,?)', req.user.id,
     n(req.body.pain, 0, 10), n(req.body.energy, 1, 5), n(req.body.balance, 1, 5), n(req.body.sleep, 1, 5), String(req.body.note || '').slice(0, 1000));
   res.redirect('/app/diario?ok=1');
 });
 
 /* ---------- Minha prática ---------- */
-router.get('/pratica', (req, res) => {
-  const favs = all(`SELECT l.*, m.letter, m.title mtitle FROM favorites f JOIN lessons l ON l.id=f.lesson_id JOIN modules m ON m.id=l.module_id WHERE f.user_id=? ORDER BY m.position, l.position`, req.user.id);
+router.get('/pratica', async (req, res) => {
+  const favs = await all(`SELECT l.*, m.letter, m.title mtitle FROM favorites f JOIN lessons l ON l.id=f.lesson_id JOIN modules m ON m.id=l.module_id WHERE f.user_id=? ORDER BY m.position, l.position`, req.user.id);
   res.send(page(req, '/app/pratica', 'Minha prática', `
   <h1>Minha prática</h1>
   <p class="muted">Suas aulas favoritas, em um só lugar. Para guardar uma aula aqui, toque em “☆ Guardar na minha prática” dentro dela.</p>
@@ -221,9 +221,9 @@ router.get('/pratica', (req, res) => {
 
 /* ---------- Mentoria ---------- */
 const WEEKS = ['Avaliação e percepção corporal', 'Pé e apoio', 'Pelve e centro', 'Coluna e equilíbrio', 'Respiração e naturalidade', 'Leitura corporal', 'Autonomia e autocuidado', 'Integração PLENA'];
-router.get('/mentoria', (req, res) => {
+router.get('/mentoria', async (req, res) => {
   if (!req.access.has('mentoria')) {
-    const p = one(`SELECT * FROM products WHERE slug='mentoria'`) || {};
+    const p = await one(`SELECT * FROM products WHERE slug='mentoria'`) || {};
     return res.send(page(req, '/app/mentoria', 'Mentoria', `
     <div class="narrow card"><span class="pill terra">Mentoria PLENA</span>
     <h1>Seu corpo é único</h1>
@@ -233,7 +233,7 @@ router.get('/mentoria', (req, res) => {
     ${V.waLink('Olá! Quero saber sobre a Mentoria PLENA.') ? `<div style="height:10px"></div><a class="btn big full wa" href="${V.waLink('Olá! Quero saber sobre a Mentoria PLENA.')}">💬 Conversar no WhatsApp</a>` : ''}
     </div>`));
   }
-  const start = one(`SELECT MIN(created_at) d FROM enrollments WHERE user_id=? AND access='mentoria' AND status='ativo'`, req.user.id).d;
+  const start = (await one(`SELECT MIN(created_at) d FROM enrollments WHERE user_id=? AND access='mentoria' AND status='ativo'`, req.user.id)).d;
   const week = Math.min(8, Math.max(1, Math.floor((Date.now() - new Date(start + 'Z').getTime()) / (7 * 864e5)) + 1));
   const wa = V.waLink(`Olá! Sou ${req.user.name || req.user.email}, aluna da Mentoria PLENA. Quero marcar meu encontro da semana ${week}.`);
   res.send(page(req, '/app/mentoria', 'Mentoria', `
@@ -257,7 +257,7 @@ router.get('/mentoria', (req, res) => {
 });
 
 /* ---------- Ajuda ---------- */
-router.get('/ajuda', (req, res) => {
+router.get('/ajuda', async (req, res) => {
   const wa = V.waLink(`Olá! Sou ${req.user.name || req.user.email} e preciso de ajuda na plataforma PLENA.`);
   res.send(page(req, '/app/ajuda', 'Ajuda', `
   <div class="narrow" style="padding:0">

@@ -7,67 +7,67 @@ const token = (n = 24) => crypto.randomBytes(n).toString('hex');
 
 function normEmail(e) { return String(e || '').trim().toLowerCase(); }
 
-function upsertUser({ email, name, phone }) {
+async function upsertUser({ email, name, phone }) {
   email = normEmail(email);
   if (!email) throw new Error('e-mail vazio');
-  let u = one('SELECT * FROM users WHERE email = ?', email);
+  let u = await one('SELECT * FROM users WHERE email = ?', email);
   if (!u) {
-    run('INSERT INTO users(email,name,phone) VALUES(?,?,?)', email, name || '', phone || '');
-    u = one('SELECT * FROM users WHERE email = ?', email);
+    await run('INSERT INTO users(email,name,phone) VALUES(?,?,?)', email, name || '', phone || '');
+    u = await one('SELECT * FROM users WHERE email = ?', email);
   } else {
-    if (name && !u.name) run('UPDATE users SET name=? WHERE id=?', name, u.id);
-    if (phone && !u.phone) run('UPDATE users SET phone=? WHERE id=?', phone, u.id);
+    if (name && !u.name) await run('UPDATE users SET name=? WHERE id=?', name, u.id);
+    if (phone && !u.phone) await run('UPDATE users SET phone=? WHERE id=?', phone, u.id);
   }
-  return one('SELECT * FROM users WHERE id = ?', u.id);
+  return await one('SELECT * FROM users WHERE id = ?', u.id);
 }
 
-function grant(userId, accessList, source, transactionId) {
+async function grant(userId, accessList, source, transactionId) {
   for (const access of accessList) {
-    const ex = one("SELECT * FROM enrollments WHERE user_id=? AND access=? AND source=? AND IFNULL(transaction_id,'')=IFNULL(?,'')",
+    const ex = await one("SELECT * FROM enrollments WHERE user_id=? AND access=? AND source=? AND IFNULL(transaction_id,'')=IFNULL(?,'')",
       userId, access, source, transactionId || null);
-    if (ex) run(`UPDATE enrollments SET status='ativo', updated_at=datetime('now') WHERE id=?`, ex.id);
-    else run('INSERT INTO enrollments(user_id,access,source,transaction_id) VALUES(?,?,?,?)', userId, access, source, transactionId || null);
+    if (ex) await run(`UPDATE enrollments SET status='ativo', updated_at=datetime('now') WHERE id=?`, ex.id);
+    else await run('INSERT INTO enrollments(user_id,access,source,transaction_id) VALUES(?,?,?,?)', userId, access, source, transactionId || null);
   }
 }
 
-function revoke(userId, source, transactionId) {
+async function revoke(userId, source, transactionId) {
   if (transactionId) {
-    run(`UPDATE enrollments SET status='cancelado', updated_at=datetime('now') WHERE user_id=? AND source=? AND transaction_id=?`, userId, source, transactionId);
+    await run(`UPDATE enrollments SET status='cancelado', updated_at=datetime('now') WHERE user_id=? AND source=? AND transaction_id=?`, userId, source, transactionId);
   } else {
-    run(`UPDATE enrollments SET status='cancelado', updated_at=datetime('now') WHERE user_id=? AND source=?`, userId, source);
+    await run(`UPDATE enrollments SET status='cancelado', updated_at=datetime('now') WHERE user_id=? AND source=?`, userId, source);
   }
 }
 
-function accessOf(userId) {
-  const rows = all(`SELECT DISTINCT access FROM enrollments WHERE user_id=? AND status='ativo'`, userId);
+async function accessOf(userId) {
+  const rows = await all(`SELECT DISTINCT access FROM enrollments WHERE user_id=? AND status='ativo'`, userId);
   return new Set(rows.map(r => r.access));
 }
 
-function createLoginLink(userId, days = 7) {
+async function createLoginLink(userId, days = 7) {
   const t = token();
-  run(`INSERT INTO login_tokens(token,user_id,expires_at) VALUES(?,?,datetime('now', ?))`, t, userId, `+${days} days`);
+  await run(`INSERT INTO login_tokens(token,user_id,expires_at) VALUES(?,?,datetime('now', ?))`, t, userId, `+${days} days`);
   return `${BASE_URL()}/entrar/${t}`;
 }
 
-function consumeLoginToken(t) {
-  const row = one(`SELECT * FROM login_tokens WHERE token=? AND expires_at > datetime('now')`, t);
+async function consumeLoginToken(t) {
+  const row = await one(`SELECT * FROM login_tokens WHERE token=? AND expires_at > datetime('now')`, t);
   if (!row) return null;
   // O link pode ser usado mais de uma vez dentro da validade:
   // pessoas 50+ costumam abrir o e-mail em mais de um aparelho.
-  run('UPDATE login_tokens SET used = used + 1 WHERE token=?', t);
+  await run('UPDATE login_tokens SET used = used + 1 WHERE token=?', t);
   return row.user_id;
 }
 
-function createSession(userId, isAdmin = false) {
+async function createSession(userId, isAdmin = false) {
   const t = token(32);
-  run(`INSERT INTO sessions(token,user_id,is_admin,expires_at) VALUES(?,?,?,datetime('now','+120 days'))`, t, userId, isAdmin ? 1 : 0);
+  await run(`INSERT INTO sessions(token,user_id,is_admin,expires_at) VALUES(?,?,?,datetime('now','+120 days'))`, t, userId, isAdmin ? 1 : 0);
   return t;
 }
-function readSession(t) {
+async function readSession(t) {
   if (!t) return null;
-  return one(`SELECT * FROM sessions WHERE token=? AND expires_at > datetime('now')`, t);
+  return await one(`SELECT * FROM sessions WHERE token=? AND expires_at > datetime('now')`, t);
 }
-function destroySession(t) { run('DELETE FROM sessions WHERE token=?', t); }
+async function destroySession(t) { await run('DELETE FROM sessions WHERE token=?', t); }
 
 // ---- E-mail -------------------------------------------------------------
 let transporter = null;
