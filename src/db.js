@@ -4,11 +4,11 @@ const fs = require('fs');
 const { createClient } = require('@libsql/client');
 
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
-let url = process.env.TURSO_DATABASE_URL;
+let url = (process.env.TURSO_DATABASE_URL || '').trim();
 if (url) url = url.replace(/^libsql:\/\//, 'https://'); // conexão HTTP: mais estável em hospedagens grátis
 else { fs.mkdirSync(DATA_DIR, { recursive: true }); url = 'file:' + path.join(DATA_DIR, 'plena.db'); }
 
-const client = createClient({ url, authToken: process.env.TURSO_AUTH_TOKEN || undefined });
+const client = createClient({ url, authToken: (process.env.TURSO_AUTH_TOKEN || '').trim() || undefined });
 
 const plain = (row, cols) => { if (!row) return row; const o = {}; cols.forEach((c, i) => { o[c] = row[i]; }); return o; };
 async function exec(sql, params) { return client.execute({ sql, args: params.map(v => v === undefined ? null : v) }); }
@@ -54,7 +54,7 @@ async function setSetting(key, value) {
 }
 
 async function init() {
-  await client.executeMultiple(SCHEMA);
+  for (const sql of SCHEMA.split(';').map(x => x.trim()).filter(Boolean)) await client.execute(sql);
   for (const r of await all('SELECT key, value FROM settings')) settingsCache.set(r.key, r.value);
 }
 
