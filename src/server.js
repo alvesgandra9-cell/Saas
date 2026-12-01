@@ -90,6 +90,8 @@ const PORT = Number(process.env.PORT || 3000);
 (async () => {
   await init();
   await seed();
+  // O PLENA na Eduzz (produto 3073319) libera o curso. Assim, outras vendas da mesma conta não liberam acesso.
+  await run("UPDATE products SET eduzz_ids='3073319' WHERE slug='curso' AND IFNULL(eduzz_ids,'')=''");
   app.listen(PORT, () => {
   console.log(`\n  Método PLENA rodando em ${A.BASE_URL()}`);
   console.log(`  Painel admin: ${A.BASE_URL()}/admin\n`);
