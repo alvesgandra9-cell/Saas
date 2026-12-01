@@ -8,8 +8,17 @@ let url = (process.env.TURSO_DATABASE_URL || '').trim();
 if (url) url = url.replace(/^libsql:\/\//, 'https://'); // conexão HTTP: mais estável em hospedagens grátis
 else { fs.mkdirSync(DATA_DIR, { recursive: true }); url = 'file:' + path.join(DATA_DIR, 'plena.db'); }
 
-{ const t = (process.env.TURSO_AUTH_TOKEN || '').trim(); console.log('[banco]', url.startsWith('file:') ? 'arquivo local' : url, '| chave:', t ? `${t.length} caracteres, formato ${/^eyJ[\w-]+\.[\w-]+\.[\w-]+$/.test(t) ? 'ok' : 'INVÁLIDO'}` : 'VAZIA'); }
-const client = createClient({ url, authToken: (process.env.TURSO_AUTH_TOKEN || '').trim() || undefined });
+const JWT = /^eyJ[\w-]+\.[\w-]+\.[\w-]+$/;
+let token = (process.env.TURSO_AUTH_TOKEN || '').trim();
+const tokenVars = Object.keys(process.env).filter(k => JWT.test(String(process.env[k]).trim()));
+if (!JWT.test(token) && tokenVars.length) token = process.env[tokenVars[0]].trim();
+if (!url.startsWith('file:')) {
+  console.log('[banco]', url, '| TURSO_AUTH_TOKEN:', (process.env.TURSO_AUTH_TOKEN || '').trim().length, 'caracteres',
+    '| variáveis com formato de chave:', tokenVars.join(', ') || 'nenhuma', '| usando:', JWT.test(token) ? 'chave válida' : 'NENHUMA chave válida');
+  const nomes = Object.keys(process.env).filter(k => /TURSO|HOTMART|EDUZZ|BASE_URL|ADMIN/.test(k)).map(k => `${k}(${String(process.env[k]).length})`);
+  console.log('[banco] variáveis do app:', nomes.join(' '));
+}
+const client = createClient({ url, authToken: token || undefined });
 
 const plain = (row, cols) => { if (!row) return row; const o = {}; cols.forEach((c, i) => { o[c] = row[i]; }); return o; };
 async function exec(sql, params) { return client.execute({ sql, args: params.map(v => v === undefined ? null : v) }); }
